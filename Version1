@@ -1,0 +1,94 @@
+import os
+import glob
+import time
+import csv
+from datetime import datetime
+from twilio.rest import Client
+
+# ----------------------- # TWILIO SETTINGS # -----------------------
+
+account_sid = "YOUR_ACCOUNT_SID"
+auth_token = "YOUR_AUTH_TOKEN"
+twilio_number = "YOUR_TWILIO_PHONE_NUMBER"
+alert_number = "YOUR_PHONE_NUMBER"
+
+client = Client(account_sid, auth_token)
+
+# ----------------------- # TEMPERATURE SETTINGS # -----------------------
+
+ALERT_TEMP = 22.0 # Temperature threshold (°C)
+ALERT_COOLDOWN = 1800 # 30 minutes between alerts
+
+last_alert_time = 0
+
+# ----------------------- # DS18B20 SENSOR SETUP # -----------------------
+
+base_dir = "/sys/bus/w1/devices/"
+device_folder = glob.glob(base_dir + "28-*")[0]
+device_file = device_folder + "/w1_slave"
+
+def read_temp_raw():
+with open(device_file, "r") as f:
+lines = f.readlines()
+return lines
+
+def read_temp():
+
+lines = read_temp_raw()
+
+while lines[0].strip()[-3:] != "YES":
+time.sleep(0.2)
+lines = read_temp_raw()
+
+equals_pos = lines[1].find("t=")
+
+if equals_pos != -1:
+temp_string = lines[1][equals_pos+2:]
+temp_c = float(temp_string) / 1000.0
+return temp_c
+
+# ----------------------- # SEND SMS ALERT # -----------------------
+
+def send_alert(temp):
+message = client.messages.create(
+body=f"ALERT: Aquarium temperature dropped to {temp:.2f}°C",
+from_=twilio_number,
+to=alert_number
+)
+
+print("SMS alert sent:", message.sid)
+
+# ----------------------- # LOG FILE SETUP # -----------------------
+
+log_file = "temperature_log.csv"
+
+if not os.path.exists(log_file):
+with open(log_file, "w", newline="") as file:
+writer = csv.writer(file)
+writer.writerow(["timestamp", "temperature_c"])
+
+# ----------------------- # MAIN LOOP # -----------------------
+
+while True:
+
+temp = read_temp()
+timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+print(timestamp, "Temperature:", temp)
+
+# Log the reading
+with open(log_file, "a", newline="") as file:
+writer = csv.writer(file)
+writer.writerow([timestamp, temp])
+
+# Check if temperature is below alert threshold
+if temp < ALERT_TEMP:
+
+current_time = time.time()
+
+if current_time - last_alert_time > ALERT_COOLDOWN:
+send_alert(temp)
+last_alert_time = current_time
+
+# Wait one minute before next reading
+time.sleep(60)
